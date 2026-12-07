@@ -843,11 +843,6 @@ mod ffix {
         unsafe fn init_library(argc: c_int, argv: *mut *mut c_char) -> c_int;
         unsafe fn idalib_force_batch_mode();
 
-        unsafe fn idalib_open_database_quiet(
-            argc: c_int,
-            argv: *const *const c_char,
-            auto_analysis: bool,
-        ) -> c_int;
         unsafe fn idalib_check_license() -> bool;
         unsafe fn idalib_get_license_id(id: &mut [u8; 6]) -> bool;
         unsafe fn idalib_is_decompiler_available() -> bool;
@@ -1474,22 +1469,25 @@ pub mod ida {
             return Err(IDAError::InvalidLicense);
         }
 
-        let mut args = args
-            .iter()
-            .map(|s| CString::new(s.as_ref()).map_err(IDAError::ffi))
-            .collect::<Result<Vec<_>, _>>()?;
+        // NOTE: `open_database` takes the arguments as a single string and
+        // splits it on spaces, so quote each argument to keep values such as
+        // `-TFat Mach-O file, 2.` or `-o` paths with spaces intact. A double
+        // quote inside an argument can't be represented: reject it.
+        let mut quoted = Vec::with_capacity(args.len());
+        for arg in args {
+            let arg = arg.as_ref();
+            if arg.contains('"') {
+                return Err(IDAError::ffi_with(format!(
+                    "argument `{arg}` contains a double quote"
+                )));
+            }
+            quoted.push(format!("\"{arg}\""));
+        }
+        let args = CString::new(quoted.join(" ")).map_err(IDAError::ffi)?;
 
         let path = CString::new(path.as_ref().to_string_lossy().as_ref()).map_err(IDAError::ffi)?;
-        args.push(path);
 
-        let argv = std::iter::once(c"idalib".as_ptr())
-            .chain(args.iter().map(|s| s.as_ptr()))
-            .collect::<Vec<_>>();
-        let argc = argv.len();
-
-        let res = unsafe {
-            ffix::idalib_open_database_quiet(c_int(argc as _), argv.as_ptr(), auto_analysis)
-        };
+        let res = unsafe { ffi::open_database(path.as_ptr(), auto_analysis, args.as_ptr()) };
 
         if res != c_int(0) {
             Err(IDAError::OpenDb(res))
